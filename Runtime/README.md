@@ -4,11 +4,14 @@ The iOS app ships its JavaScript and WebAssembly files in
 `KasSigner/Resources/Web/pkg` so cloning and building the Xcode project does not
 require a Rust toolchain.
 
-The bridge currently loads two bundles:
+The iOS application uses a single WebAssembly runtime:
 
-- `kassee_web` is the primary wallet and synchronization runtime.
-- `kassee_tx` is the newer transaction-building runtime produced from the Rust
-  crate in `Runtime/kassee`.
+- `kassee_tx` is compiled from the Rust source in `Runtime/kassee`.
+- Native Swift networking handles persistent RPC subscriptions.
+- The original precompiled `kassee_web` runtime has been removed.
+
+Runtime compatibility, live synchronization, and hardware
+signing validation are pending.
 
 ## Rebuilding `kassee_tx`
 

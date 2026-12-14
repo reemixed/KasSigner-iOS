@@ -1,7 +1,7 @@
 {
   "name": "kassee-web",
   "type": "module",
-  "description": "KasSee Web — browser-based watch-only wallet for air-gapped KasSigner",
+  "description": "KasSee Web \u2014 browser-based watch-only wallet for air-gapped KasSigner",
   "version": "1.0.4",
   "license": "GPL-3.0-only",
   "repository": {
@@ -9,12 +9,10 @@
     "url": "https://github.com/InKasWeRust/KasSigner"
   },
   "files": [
-    "kassee_web_bg.wasm",
-    "kassee_web.js",
-    "kassee_web.d.ts"
+    "kassee_tx_bg.wasm",
+    "kassee_tx.js"
   ],
-  "main": "kassee_web.js",
-  "types": "kassee_web.d.ts",
+  "main": "kassee_tx.js",
   "sideEffects": [
     "./snippets/*"
   ],

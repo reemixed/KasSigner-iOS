@@ -144,26 +144,12 @@
 
   try {
     post({ event: "status", message: "Loading KasSigner module…" });
-    const runtimeVersion = "db218007d8f955c5";
     const transactionRuntimeVersion = "b46a32231cfa0f9c";
-    const module = await import(
-      `./pkg/kassee_web.js?runtime=${runtimeVersion}`
-    );
     const transactionModule = await import(
       `./pkg/kassee_tx.js?runtime=${transactionRuntimeVersion}`
     );
 
     post({ event: "status", message: "Loading KasSigner engine…" });
-    const wasmResponse = await fetch(
-      new URL(
-        `./pkg/kassee_web_bg.wasm?runtime=${runtimeVersion}`,
-        import.meta.url
-      ),
-      { cache: "no-store" }
-    );
-    const wasmBytes = await wasmResponse.arrayBuffer();
-    await module.default({ module_or_path: wasmBytes });
-
     const transactionWasmResponse = await fetch(
       new URL(
         `./pkg/kassee_tx_bg.wasm?runtime=${transactionRuntimeVersion}`,
@@ -201,37 +187,10 @@
       );
     }
 
-    let liveNodeURL = "";
-    let liveNodeConfig = { mode: "automatic", customURL: "" };
-    let liveAddresses = [];
-    let liveSubscriptionConfirmed = false;
-    let reconnectInFlight = false;
-    let liveNodeNeedsFailover = false;
-    let reconnectFailureCount = 0;
-    let reconnectNotBefore = 0;
     var runtimeActive = true;
-    var notificationPollTimer = null;
-    var reconnectTimer = null;
-
-    function readSessionStatus() {
-      try {
-        return JSON.parse(module.rpc_session_status());
-      } catch {
-        return null;
-      }
-    }
-
-    function sessionIsReusableFor(nodeURL) {
-      const status = readSessionStatus();
-      return (
-        status?.active === true &&
-        status?.wsUrl === nodeURL &&
-        (status?.state === "open" || status?.state === "connecting")
-      );
-    }
 
     function scriptPublicKeyForAddress(address) {
-      const decoded = JSON.parse(module.decode_address(String(address)));
+      const decoded = JSON.parse(transactionModule.decode_address(String(address)));
       const payload = String(decoded.payload ?? "");
 
       if (!/^[0-9a-fA-F]{64}$/.test(payload)) {
@@ -343,19 +302,7 @@
       return config.mode !== "custom";
     }
 
-    function resetReconnectBackoff() {
-      reconnectFailureCount = 0;
-      reconnectNotBefore = 0;
-    }
 
-    function advanceReconnectBackoff() {
-      reconnectFailureCount += 1;
-      const delay = Math.min(
-        1000 * (2 ** Math.min(reconnectFailureCount - 1, 5)),
-        30000
-      );
-      reconnectNotBefore = Date.now() + delay;
-    }
 
     function isNodeConnectionError(error) {
       const message = String(error?.message ?? error ?? "").toLowerCase();
@@ -399,124 +346,9 @@
       throw lastError;
     }
 
-    async function ensureLiveSubscription() {
-      if (
-        !runtimeActive ||
-        !liveNodeURL ||
-        liveAddresses.length === 0 ||
-        reconnectInFlight ||
-        Date.now() < reconnectNotBefore
-      ) {
-        return;
-      }
-
-      reconnectInFlight = true;
-
-      try {
-        if (liveNodeNeedsFailover && isAutomaticNode(liveNodeConfig)) {
-          const failedNodeURL = liveNodeURL;
-          invalidateAutomaticNode(failedNodeURL);
-          const replacement = await resolveNode(liveNodeConfig, {
-            forceFresh: true,
-            excludeNodeURL: failedNodeURL
-          });
-          liveNodeURL = String(replacement.nodeURL);
-          liveNodeNeedsFailover = false;
-          module.stop_rpc_session();
-        }
-
-        const reusable = sessionIsReusableFor(liveNodeURL);
-        if (reusable && liveSubscriptionConfirmed) {
-          resetReconnectBackoff();
-          return;
-        }
-
-        liveSubscriptionConfirmed = false;
-        if (!reusable) {
-          module.start_rpc_session(liveNodeURL);
-        }
-
-        await module.rpc_session_subscribe_utxos_changed(
-          liveNodeURL,
-          JSON.stringify(liveAddresses)
-        );
-        await module.rpc_session_subscribe_virtual_chain_changed(
-          liveNodeURL
-        );
-        if (runtimeActive) {
-          liveSubscriptionConfirmed = true;
-          liveNodeNeedsFailover = false;
-          resetReconnectBackoff();
-        } else {
-          module.stop_rpc_session();
-        }
-      } catch (error) {
-        if (isAutomaticNode(liveNodeConfig)) {
-          invalidateAutomaticNode(liveNodeURL);
-          liveNodeNeedsFailover = true;
-        }
-        advanceReconnectBackoff();
-        console.warn("RPC reconnect/resubscribe failed.");
-      } finally {
-        reconnectInFlight = false;
-      }
-    }
-
-    function startRuntimeTimers() {
-      if (notificationPollTimer === null) {
-        notificationPollTimer = setInterval(() => {
-          try {
-            const count = module.rpc_session_notification_count();
-            if (count > 0) {
-              const notifications = JSON.parse(
-                module.rpc_session_take_notifications()
-              );
-
-              post({
-                event: "rpc_notifications",
-                notifications
-              });
-            }
-          } catch (error) {
-            console.warn("RPC notification polling failed.");
-          }
-        }, 250);
-      }
-
-      if (reconnectTimer === null) {
-        reconnectTimer = setInterval(() => {
-          void ensureLiveSubscription();
-        }, 1000);
-      }
-    }
-
-    function stopRuntimeTimers() {
-      if (notificationPollTimer !== null) {
-        clearInterval(notificationPollTimer);
-        notificationPollTimer = null;
-      }
-
-      if (reconnectTimer !== null) {
-        clearInterval(reconnectTimer);
-        reconnectTimer = null;
-      }
-    }
-
     async function setRuntimeActive(active) {
       runtimeActive = Boolean(active);
-
-      if (!runtimeActive) {
-        stopRuntimeTimers();
-        liveSubscriptionConfirmed = false;
-        module.stop_rpc_session();
-        return;
-      }
-
-      startRuntimeTimers();
-      await ensureLiveSubscription();
     }
-
-    startRuntimeTimers();
 
     window.kaspi = {
       async setRuntimeActive(active) {
@@ -527,7 +359,7 @@
           throw new Error("A KasSigner kpub is required.");
         }
         const network = payload.network ?? "mainnet";
-        const runtime = network === "testnet-10" ? transactionModule : module;
+        const runtime = transactionModule;
         return runtime.import_kpub(payload.kpub.trim(), network);
       },
 
@@ -542,7 +374,7 @@
       extendAddresses(wallet, receiveCount, changeCount) {
         const network = String(wallet?.receive_addresses?.[0] ?? "").startsWith("kaspatest:")
           ? "testnet-10" : "mainnet";
-        const runtime = network === "testnet-10" ? transactionModule : module;
+        const runtime = transactionModule;
         return runtime.extend_addresses(
           JSON.stringify(wallet),
           Number(receiveCount),
@@ -552,8 +384,7 @@
       },
 
       validateAddress(address) {
-        const runtime = String(address).trim().toLowerCase().startsWith("kaspatest:")
-          ? transactionModule : module;
+        const runtime = transactionModule;
         return JSON.parse(
           runtime.validate_kaspa_address(
             String(address).trim()
@@ -757,7 +588,7 @@
       },
 
       finalizeAndBroadcastPSKB(wireHex, wsURL) {
-        return module.pskt_finalize_and_broadcast(
+        return transactionModule.pskt_finalize_and_broadcast(
           String(wireHex),
           String(wsURL)
         );
@@ -829,7 +660,7 @@
       },
 
       buildUTXOSubscriptionRequest(address, requestID) {
-        return module.build_utxo_subscribe_request(
+        return transactionModule.build_utxo_subscribe_request(
           String(address),
           BigInt(String(requestID))
         );
@@ -843,7 +674,7 @@
             if (!nodeURL) {
               throw new Error("Resolved Kaspa node URL is empty.");
             }
-            return await module.get_fee_estimate(nodeURL);
+            return await transactionModule.get_fee_estimate(nodeURL);
           }
         );
         return result.value;
@@ -870,7 +701,7 @@
               throw new Error("Resolved Kaspa node URL is empty.");
             }
 
-            const utxosJSON = await module.fetch_utxos(walletJSON, nodeURL);
+            const utxosJSON = await transactionModule.fetch_utxos(walletJSON, nodeURL);
             return { nodeURL, utxosJSON };
           }
         );
